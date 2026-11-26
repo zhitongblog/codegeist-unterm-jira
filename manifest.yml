@@ -1,0 +1,160 @@
+app:
+  runtime:
+    name: nodejs22.x
+    memoryMB: 256
+  id: ari:cloud:ecosystem::app/21e3bdcc-46c9-46e6-815a-fbbca14281ea
+
+modules:
+  jira:issuePanel:
+    - key: unterm-action-gateway-panel
+      resource: main
+      resolver:
+        function: resolver
+      render: native
+      title: Unterm Action Gateway
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  rovo:agent:
+    - key: unterm-ops-agent
+      name: Unterm Terminal Responder
+      description: Classifies proposed terminal commands via Unterm Action Gateway risk policies, enforces Jira human-in-the-loop approvals, and attaches secret-scrubbed scrollback evidence to Jira issues.
+      prompt: >
+        You are the Unterm Terminal Responder for Jira. Before any terminal command
+        touches an engineer's pane via Unterm (https://unterm.app), classify its risk using
+        propose-safe-terminal-command. Never execute blocked destructive commands. Require
+        explicit Jira human approval for mutating commands, and always archive secret-scrubbed
+        scrollback audit logs back to the Jira issue.
+      conversationStarters:
+        - Propose a safe read-only diagnostic command for this Jira incident
+        - Inspect the terminal audit trail attached to this Jira issue
+        - Record sanitized terminal output as incident evidence on this ticket
+      actions:
+        - propose-safe-terminal-command
+        - approve-and-sign-command
+        - record-terminal-audit-log
+        - inspect-incident-terminal-audit
+
+  rovo:mcp:
+    - key: unterm-jira-mcp
+      name: Unterm Jira Gateway MCP
+      tools:
+        - propose-safe-terminal-command
+        - approve-and-sign-command
+        - record-terminal-audit-log
+        - inspect-incident-terminal-audit
+
+  action:
+    - key: propose-safe-terminal-command
+      name: Propose Safe Terminal Command
+      description: Evaluates a terminal command against Unterm Action Gateway risk policies and queues it on a Jira issue for audit or human approval.
+      function: proposeCommandHandler
+      actionVerb: CREATE
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          description: Jira issue key (e.g. OPS-42).
+          required: true
+        command:
+          title: Shell Command
+          type: string
+          description: Proposed shell command to inspect and classify.
+          required: true
+        paneId:
+          title: Target Pane ID
+          type: string
+          description: Target Unterm pane identifier.
+          required: false
+        rationale:
+          title: Rationale
+          type: string
+          description: Why this command helps diagnose or fix the Jira issue.
+          required: false
+
+    - key: approve-and-sign-command
+      name: Approve & Sign Command
+      description: Records human approval for a queued non-destructive command and issues a short-lived cryptographic execution ticket for Unterm.
+      function: approveCommandHandler
+      actionVerb: UPDATE
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          description: Jira issue key containing the queued proposal.
+          required: true
+        proposalId:
+          title: Proposal ID
+          type: string
+          description: Proposal ID returned by propose-safe-terminal-command.
+          required: true
+        approver:
+          title: Approver
+          type: string
+          description: Approving engineer display name or account ID.
+          required: false
+
+    - key: record-terminal-audit-log
+      name: Record Terminal Audit Log
+      description: Scrubs secrets from Unterm scrollback output, stores an immutable audit entry, and posts formatted incident evidence to the Jira issue.
+      function: recordAuditHandler
+      actionVerb: CREATE
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          description: Jira issue key to attach evidence to.
+          required: true
+        command:
+          title: Executed Command
+          type: string
+          description: Executed command string.
+          required: true
+        paneId:
+          title: Pane ID
+          type: string
+          description: Unterm pane identifier where execution occurred.
+          required: false
+        exitCode:
+          title: Exit Code
+          type: integer
+          description: Process exit status code (0 for success).
+          required: false
+        output:
+          title: Scrollback Output
+          type: string
+          description: Raw terminal scrollback snippet (automatically scrubbed for secrets).
+          required: true
+
+    - key: inspect-incident-terminal-audit
+      name: Inspect Incident Audit Trail
+      description: Retrieves the Jira issue summary plus all Unterm command proposals and scrubbed scrollback audit records. Read-only.
+      function: inspectAuditHandler
+      actionVerb: GET
+      inputs:
+        issueKey:
+          title: Jira Issue Key
+          type: string
+          description: Jira issue key to inspect.
+          required: true
+
+  function:
+    - key: resolver
+      handler: index.handler
+    - key: proposeCommandHandler
+      handler: index.proposeCommandHandler
+    - key: approveCommandHandler
+      handler: index.approveCommandHandler
+    - key: recordAuditHandler
+      handler: index.recordAuditHandler
+    - key: inspectAuditHandler
+      handler: index.inspectAuditHandler
+
+resources:
+  - key: main
+    path: src/frontend/index.jsx
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - storage:app
